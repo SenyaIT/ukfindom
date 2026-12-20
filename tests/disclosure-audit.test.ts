@@ -100,3 +100,17 @@ test('sessions are signed and unauthorized or cross-origin requests are rejected
   process.env.MANAGE_PASSWORD = 'changed';
   assert.equal(validSession(token), false);
 });
+
+test('admin requests behind a TLS-terminating proxy use browser fetch metadata', () => {
+  const internal = 'http://internal-service:3000/api/login';
+  const publicOrigin = 'https://ukfindom.example.test';
+  const request = (headers: Record<string, string>) => new NextRequest(internal, { method: 'POST', headers });
+  assert.equal(isSameOrigin(request({ origin: publicOrigin, 'sec-fetch-site': 'same-origin' })), true);
+  assert.equal(isSameOrigin(request({ origin: publicOrigin, 'sec-fetch-site': 'cross-site' })), false);
+  assert.equal(isSameOrigin(request({ origin: publicOrigin, 'sec-fetch-site': 'same-site' })), false);
+  assert.equal(isSameOrigin(request({ origin: publicOrigin })), false);
+  assert.equal(isSameOrigin(request({ origin: 'null', 'sec-fetch-site': 'same-origin' })), false);
+  assert.equal(isSameOrigin(request({})), false);
+  assert.equal(isSameOrigin(request({ origin: 'http://internal-service:3000' })), true);
+  assert.equal(isSameOrigin(request({ origin: publicOrigin, 'x-forwarded-host': 'ukfindom.example.test', 'x-forwarded-proto': 'https' })), false);
+});

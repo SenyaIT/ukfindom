@@ -38,10 +38,17 @@ export function isAdmin(req: NextRequest) {
   return validSession(req.cookies.get(SESSION_COOKIE)?.value);
 }
 
-// SameSite=Strict also prevents session cookies on cross-site requests.
+// Fetch Metadata describes the browser-facing origin, even when a reverse proxy
+// terminates HTTPS or rewrites the server-facing URL. It is browser-controlled;
+// cross-site and same-site (different origin) mutations must still be rejected.
 export function isSameOrigin(req: NextRequest) {
   const site = req.headers.get('sec-fetch-site');
-  if (site && site !== 'same-origin' && site !== 'none') return false;
   const origin = req.headers.get('origin');
-  return !origin || origin === new URL(req.url).origin;
+  if (origin === 'null') return false;
+  if (site === 'same-origin') return true;
+  if (site && site !== 'none') return false;
+
+  // For older clients without Fetch Metadata, require an exact Origin match.
+  // Do not trust arbitrary forwarded host/protocol headers.
+  return !!origin && origin === new URL(req.url).origin;
 }
