@@ -8,6 +8,7 @@ import {
   S3Client,
 } from '@aws-sdk/client-s3';
 import path from 'path';
+import { auditedMutation, listAuditEvents } from './disclosure-audit';
 
 export type StoredDocument = {
   id: string;
@@ -52,7 +53,7 @@ export function getStorageClient() {
   return client;
 }
 
-function bucket() {
+export function bucket() {
   return storageConfig().bucket;
 }
 
@@ -133,8 +134,10 @@ export async function uploadDocument(file: File, title: string): Promise<StoredD
   const key = `${PREFIX}${objectName}`;
   const body = Buffer.from(await file.arrayBuffer());
 
-  await s3.send(
-    new PutObjectCommand({
+  const uploadedAt = new Date().toISOString();
+  const item = { id: key, name: title, fileName: originalName, uploadedAt, size: body.byteLength };
+  return auditedMutation(s3, bucket(), { action: 'published', before: null, after: item }, async () => {
+    await s3.send(new PutObjectCommand({
       Bucket: bucket(),
       Key: key,
       Body: body,
@@ -142,18 +145,26 @@ export async function uploadDocument(file: File, title: string): Promise<StoredD
       Metadata: {
         title: encodeMetadata(title),
         'original-name': encodeMetadata(originalName),
-        'published-at': new Date().toISOString(),
+        'published-at': uploadedAt,
       },
-    }),
-  );
+    }));
+    return item;
+  });
+}
 
+function snapshot(key: string, current: import('@aws-sdk/client-s3').HeadObjectCommandOutput) {
+  const fallback = key.split('/').pop() || 'document';
+  const fileName = decodeMetadata(current.Metadata?.['original-name'], fallback);
   return {
     id: key,
-    name: title,
-    fileName: originalName,
-    uploadedAt: new Date().toISOString(),
-    size: body.byteLength,
+    name: decodeMetadata(current.Metadata?.title, fileName),
+    fileName,
+    uploadedAt: decodeMetadata(current.Metadata?.['published-at'], current.LastModified?.toISOString() ?? ''),
   };
+}
+
+export function getDisclosureAudit() {
+  return listAuditEvents(getStorageClient(), bucket());
 }
 
 export async function updateDocument(key: string, title: string, uploadedAt: string) {
@@ -163,8 +174,11 @@ export async function updateDocument(key: string, title: string, uploadedAt: str
   const current = await s3.send(new HeadObjectCommand({ Bucket: bucket(), Key: key }));
   const metadata = current.Metadata ?? {};
 
-  await s3.send(
-    new CopyObjectCommand({
+  const before = snapshot(key, current);
+  const after = { ...before, name: title, uploadedAt };
+  if (before.name === title && before.uploadedAt === uploadedAt) return;
+  await auditedMutation(s3, bucket(), { action: 'updated', before, after }, async () => {
+    await s3.send(new CopyObjectCommand({
       Bucket: bucket(),
       Key: key,
       CopySource: `${bucket()}/${key.split('/').map(encodeURIComponent).join('/')}`,
@@ -175,13 +189,17 @@ export async function updateDocument(key: string, title: string, uploadedAt: str
         title: encodeMetadata(title),
         'published-at': uploadedAt,
       },
-    }),
-  );
+    }));
+  });
 }
 
 export async function deleteDocument(key: string) {
   if (!key.startsWith(PREFIX)) throw new Error('Invalid object key');
-  await getStorageClient().send(new DeleteObjectCommand({ Bucket: bucket(), Key: key }));
+  const s3 = getStorageClient();
+  const current = await s3.send(new HeadObjectCommand({ Bucket: bucket(), Key: key }));
+  await auditedMutation(s3, bucket(), { action: 'removed', before: snapshot(key, current), after: null }, async () => {
+    await s3.send(new DeleteObjectCommand({ Bucket: bucket(), Key: key }));
+  });
 }
 
 export async function downloadDocument(key: string) {

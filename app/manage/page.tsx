@@ -3,6 +3,8 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { Check, FileText, LogOut, Pencil, Trash2, Upload, X } from 'lucide-react';
 
+import { DisclosureAuditPanel } from '@/components/disclosure-audit-panel';
+
 type Doc = { id: string; name: string; fileName: string; uploadedAt: string; size: number };
 
 function toDateTimeLocal(value: string) {
@@ -13,6 +15,8 @@ function toDateTimeLocal(value: string) {
 
 export default function ManagePage() {
   const [auth, setAuth] = useState(false);
+  const [checking, setChecking] = useState(true);
+  const [tab, setTab] = useState<'documents' | 'audit'>('documents');
   const [login, setLogin] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -25,10 +29,27 @@ export default function ManagePage() {
   const [editDate, setEditDate] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const load = () => fetch('/api/documents').then((response) => response.json()).then(setDocs);
+  const load = async () => {
+    try {
+      const response = await fetch('/api/documents', { cache: 'no-store' });
+      if (!response.ok) throw new Error();
+      setDocs(await response.json());
+    } catch { setError('Не удалось загрузить документы'); }
+  };
+  function unauthorized() {
+    setAuth(false);
+    setError('Сессия истекла. Войдите снова.');
+  }
+  async function signOut() {
+    const res = await fetch('/api/login', { method: 'DELETE' });
+    if (!res.ok) { alert('Не удалось выйти'); return; }
+    setAuth(false); setDocs([]); setTab('documents');
+  }
 
   useEffect(() => {
-    if (sessionStorage.getItem('findom-admin') === '1') setAuth(true);
+    fetch('/api/login', { cache: 'no-store' })
+      .then(res => res.json()).then(data => setAuth(data.ok === true))
+      .catch(() => setAuth(false)).finally(() => setChecking(false));
   }, []);
 
   useEffect(() => {
@@ -44,7 +65,7 @@ export default function ManagePage() {
       body: JSON.stringify({ login, password }),
     });
     if (response.ok) {
-      sessionStorage.setItem('findom-admin', '1');
+      setPassword('');
       setAuth(true);
     } else {
       const data = await response.json().catch(() => ({}));
@@ -61,6 +82,8 @@ export default function ManagePage() {
     form.append('file', file);
     const response = await fetch('/api/documents', { method: 'POST', body: form });
     setBusy(false);
+    if (response.status === 401) { unauthorized(); return; }
+    if (response.status === 503) void load();
     if (response.ok) {
       setTitle('');
       setFile(null);
@@ -87,6 +110,8 @@ export default function ManagePage() {
       body: JSON.stringify({ key: id, title: editTitle, uploadedAt: new Date(editDate).toISOString() }),
     });
     setSaving(false);
+    if (response.status === 401) { unauthorized(); return; }
+    if (response.status === 503) void load();
     if (response.ok) {
       setEditingId(null);
       load();
@@ -98,10 +123,16 @@ export default function ManagePage() {
 
   async function remove(id: string) {
     if (!confirm('Удалить документ без возможности восстановления?')) return;
-    await fetch(`/api/documents?key=${encodeURIComponent(id)}`, { method: 'DELETE' });
-    load();
+    const res = await fetch(`/api/documents?key=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (res.status === 401) { unauthorized(); return; }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      alert(data.error || 'Не удалось удалить документ');
+    }
+    void load();
   }
 
+  if (checking) return <main className="grid min-h-screen place-items-center bg-slate-100 text-slate-500">Проверка входа…</main>;
   if (!auth) {
     return (
       <main className="grid min-h-screen place-items-center bg-slate-950 p-5">
@@ -123,9 +154,14 @@ export default function ManagePage() {
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-5 py-5">
           <div><div className="text-xs uppercase tracking-[.18em] text-slate-400">Финдом</div><div className="text-xl font-semibold">Документы</div></div>
-          <button onClick={() => { sessionStorage.removeItem('findom-admin'); setAuth(false); }} className="flex items-center gap-2 text-sm"><LogOut size={17} />Выйти</button>
+          <button onClick={signOut} className="flex items-center gap-2 text-sm"><LogOut size={17} />Выйти</button>
         </div>
       </header>
+      <nav className="mx-auto flex max-w-6xl gap-3 px-5 pt-6" aria-label="Разделы управления">
+        <button onClick={() => setTab('documents')} aria-pressed={tab === 'documents'} className={`rounded-xl px-4 py-2 text-sm font-semibold ${tab === 'documents' ? 'bg-slate-950 text-white' : 'bg-white text-slate-700'}`}>Документы</button>
+        <button onClick={() => setTab('audit')} aria-pressed={tab === 'audit'} className={`rounded-xl px-4 py-2 text-sm font-semibold ${tab === 'audit' ? 'bg-slate-950 text-white' : 'bg-white text-slate-700'}`}>Журнал событий</button>
+      </nav>
+      {tab === 'audit' ? <div className="mx-auto max-w-6xl px-5 py-8"><DisclosureAuditPanel onUnauthorized={unauthorized}/></div> : (
       <div className="mx-auto grid max-w-6xl gap-7 px-5 py-8 lg:grid-cols-[370px_1fr]">
         <form onSubmit={upload} className="h-fit rounded-2xl bg-white p-6 shadow-sm">
           <div className="flex items-center gap-3"><Upload /><h2 className="text-lg font-semibold">Загрузить документ</h2></div>
@@ -136,6 +172,7 @@ export default function ManagePage() {
         </form>
         <section className="rounded-2xl bg-white p-6 shadow-sm">
           <h2 className="text-lg font-semibold">Опубликованные документы</h2>
+          {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
           {!docs.length ? <div className="mt-6 rounded-xl border border-dashed border-slate-300 p-9 text-center text-sm text-slate-400">Документов пока нет</div> : (
             <div className="mt-5 divide-y divide-slate-200">
               {docs.map((doc) => (
@@ -163,6 +200,7 @@ export default function ManagePage() {
           )}
         </section>
       </div>
+      )}
     </main>
   );
 }
